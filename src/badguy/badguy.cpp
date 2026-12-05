@@ -740,13 +740,24 @@ BadGuy::collision_squished(MovingObject& object)
     return false;
 }
 
+bool
+BadGuy::try_squish(Player& player)
+{
+  return collision_squished(player);
+}
+
 HitResponse
 BadGuy::collision_bullet(Bullet& bullet, const CollisionHit& hit)
 {
   // SuperMathTux: with 1/3 probability, pause for a math question when
-  // Tux attacks with a bullet. Consume the bullet now; the quiz outcome
-  // decides whether the attack succeeds (enemy dies) or fails (survives).
-  if (GameSession::current())
+  // Tux attacks with a bullet that can actually affect this enemy.
+  // Consume the bullet now; the quiz outcome decides whether the attack
+  // succeeds or fails.
+  const bool bullet_affects_enemy =
+    !is_frozen() && !is_ignited() &&
+    ((bullet.get_type() == BONUS_FIRE && is_flammable()) ||
+     (bullet.get_type() == BONUS_ICE && is_freezable()));
+  if (bullet_affects_enemy && GameSession::current())
   {
     Player& shooter = bullet.get_player();
     if (GameSession::current()->try_trigger_math_quiz(this, &shooter,

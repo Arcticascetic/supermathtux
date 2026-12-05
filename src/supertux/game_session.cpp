@@ -21,17 +21,25 @@
 #include <stdexcept>
 
 #include "badguy/badguy.hpp"
+#include "badguy/boss.hpp"
 #include "badguy/flyingsnowball.hpp"
 #include "badguy/haywire.hpp"
 #include "badguy/mrbomb.hpp"
+#include "badguy/mrtree.hpp"
+#include "badguy/snowman.hpp"
+#include "badguy/stumpy.hpp"
 #include "math/random.hpp"
+#include "object/bouncy_coin.hpp"
 #include "object/bullet.hpp"
+#include "object/coin_explode.hpp"
+#include "object/floating_text.hpp"
 #include "object/player.hpp"
 #include "object/powerup.hpp"
 #include "supertux/gameconfig.hpp"
 #include "supertux/globals.hpp"
 #include "supertux/math_question.hpp"
 #include "supertux/menu/math_quiz_menu.hpp"
+#include "supertux/resources.hpp"
 
 #include "audio/sound_manager.hpp"
 #include "control/input_manager.hpp"
@@ -140,10 +148,14 @@ GameSession::GameSession(std::istream& istream_, Savegame* savegame, Statistics*
 void
 GameSession::reset_level()
 {
-  // SuperMathTux: dropping any pending quiz on full reset.
+  // SuperMathTux: drop any pending quiz and reset level math stats on full reset.
   m_math_quiz_active = false;
-  m_quiz_enemy = nullptr;
-  m_quiz_player = nullptr;
+  m_quiz_enemy_uid = UID();
+  m_quiz_player_uid = UID();
+  m_math_solved = 0;
+  m_math_attempted = 0;
+  m_math_streak = 0;
+  m_math_best_streak = 0;
   for (const auto& p : m_currentsector->get_players())
   {
     try
@@ -219,10 +231,12 @@ GameSession::restart_level(bool after_death, bool preserve_music)
 {
   // SuperMathTux: death restarts from the previous checkpoint via the
   // spawnpoint stack (see below); drop any pending quiz state here since
-  // the sector/objects are re-parsed.
+  // the sector/objects are re-parsed, and reset active streak on death.
   m_math_quiz_active = false;
-  m_quiz_enemy = nullptr;
-  m_quiz_player = nullptr;
+  m_quiz_enemy_uid = UID();
+  m_quiz_player_uid = UID();
+  if (after_death)
+    m_math_streak = 0;
   if (m_savegame)
   {
     const PlayerStatus& currentStatus = m_savegame->get_player_status();
@@ -852,6 +866,10 @@ GameSession::finish(bool win)
 void
 GameSession::respawn(const std::string& sector, const std::string& spawnpoint)
 {
+  // SuperMathTux: drop any pending quiz state when transitioning sectors.
+  m_math_quiz_active = false;
+  m_quiz_enemy_uid = UID();
+  m_quiz_player_uid = UID();
   m_newsector = sector;
   m_newspawnpoint = spawnpoint;
   m_spawn_with_invincibility = false;
@@ -1079,11 +1097,30 @@ GameSession::try_trigger_math_quiz(BadGuy* enemy, Player* player, MathQuizAttack
   if (Editor::current() && Editor::current()->is_active())
     return false;
 
-  // Flying Snowballs hover in mid-air and are used as bounce platforms
-  // to jump farther across gaps. Interrupting that bounce with a quiz
-  // breaks the flow, so never quiz on a stomp.
-  if (attack == MathQuizAttack::STOMP && dynamic_cast<FlyingSnowBall*>(enemy))
+  // Boss fights have multi-hit state machines and custom damage logic;
+  // don't interrupt them with quizzes.
+  if (dynamic_cast<Boss*>(enemy))
     return false;
+
+  if (attack == MathQuizAttack::STOMP)
+  {
+    // Flying Snowballs hover in mid-air and are used as bounce platforms
+    // to jump farther across gaps. Interrupting that bounce with a quiz
+    // breaks the flow, so never quiz on a stomp.
+    if (dynamic_cast<FlyingSnowBall*>(enemy))
+      return false;
+
+    // Only quiz on stomps for enemies that can actually be stomped/squished
+    // (skipping spiky/flame/hazard badguys that are supposed to hurt Tux).
+    const bool stompable =
+      enemy->is_snipable() ||
+      dynamic_cast<MrTree*>(enemy) != nullptr ||
+      dynamic_cast<Stumpy*>(enemy) != nullptr ||
+      dynamic_cast<Snowman*>(enemy) != nullptr ||
+      (enemy->is_frozen() && player->m_does_buttjump);
+    if (!stompable)
+      return false;
+  }
 
   // 1/3 probability.
   if (gameRandom.rand(3) != 0)
@@ -1092,8 +1129,8 @@ GameSession::try_trigger_math_quiz(BadGuy* enemy, Player* player, MathQuizAttack
   // Remember that this enemy has been quizzed so later attacks skip the quiz.
   enemy->set_math_quiz_triggered(true);
 
-  m_quiz_enemy = enemy;
-  m_quiz_player = player;
+  m_quiz_enemy_uid = enemy->get_uid();
+  m_quiz_player_uid = player->get_uid();
   m_quiz_attack = attack;
   m_math_quiz_active = true;
 
@@ -1109,25 +1146,44 @@ GameSession::try_trigger_math_quiz(BadGuy* enemy, Player* player, MathQuizAttack
   m_game_pause = true;
   MouseCursor::current()->set_visible(true);
 
-  auto menu = std::make_unique<MathQuizMenu>(question, [this](bool correct) {
-    resolve_math_quiz(correct);
-  });
+  auto menu = std::make_unique<MathQuizMenu>(question, m_math_streak,
+    [this](bool correct, float elapsed_sec) {
+      resolve_math_quiz(correct, elapsed_sec);
+    });
   MenuManager::instance().set_menu(std::move(menu), true);
   return true;
 }
 
 void
-GameSession::resolve_math_quiz(bool correct)
+GameSession::resolve_math_quiz(bool correct, float elapsed_sec)
 {
-  BadGuy* enemy = m_quiz_enemy;
-  Player* player = m_quiz_player;
-  MathQuizAttack attack = m_quiz_attack;
+  const UID enemy_uid = m_quiz_enemy_uid;
+  const UID player_uid = m_quiz_player_uid;
+  const MathQuizAttack attack = m_quiz_attack;
 
-  m_quiz_enemy = nullptr;
-  m_quiz_player = nullptr;
+  m_quiz_enemy_uid = UID();
+  m_quiz_player_uid = UID();
   m_math_quiz_active = false;
   // Unpausing happens automatically in update() once the menu stack is empty.
 
+  ++m_math_attempted;
+  if (correct)
+  {
+    ++m_math_solved;
+    ++m_math_streak;
+    if (m_math_streak > m_math_best_streak)
+      m_math_best_streak = m_math_streak;
+  }
+  else
+  {
+    m_math_streak = 0;
+  }
+
+  if (!m_currentsector || !enemy_uid || !player_uid)
+    return;
+
+  auto* enemy = m_currentsector->get_object_by_uid<BadGuy>(enemy_uid);
+  auto* player = m_currentsector->get_object_by_uid<Player>(player_uid);
   if (!enemy || !player)
     return;
   if (!enemy->is_valid() || !player->is_valid())
@@ -1138,78 +1194,89 @@ GameSession::resolve_math_quiz(bool correct)
   if (!enemy->is_active())
     return;
 
-  auto spawn_reward_powerup = [](BadGuy* badguy, Player* tux) {
-    if (!badguy || !tux || !badguy->is_valid())
+  const int streak = m_math_streak;
+  const bool quick_bonus = correct && (elapsed_sec <= MathQuizMenu::QUICK_ANSWER_SEC);
+
+  auto grant_reward = [streak, quick_bonus](const Vector& spawn_pos, Player* tux) {
+    if (!tux || !tux->is_valid())
       return;
-    // Reward a correct answer with a powerup spawning from the bad guy.
-    // Small Tux gets an egg (grow up); otherwise a random fire/ice/star.
-    int type = PowerUp::EGG;
-    if (tux->get_bonus() != BONUS_NONE)
+
+    int bonus_coins = 5;
+    int powerup_type = PowerUp::EGG;
+    std::string banner;
+    const char* sound_path = "sounds/upgrade.wav";
+
+    if (streak >= 5)
     {
-      const int roll = gameRandom.rand(3);
-      type = (roll == 0) ? PowerUp::FIRE : ((roll == 1) ? PowerUp::ICE : PowerUp::STAR);
+      powerup_type = PowerUp::STAR;
+      if (streak % 5 == 0)
+      {
+        bonus_coins = 25;
+        banner = "SUPER STREAK x" + std::to_string(streak) + "!";
+        sound_path = "sounds/lifeup.wav";
+      }
+      else
+      {
+        bonus_coins = 20;
+        banner = "STREAK x" + std::to_string(streak) + "!";
+      }
+      Sector::get().add<CoinExplode>(spawn_pos, false);
     }
-    Sector::get().add<PowerUp>(badguy->get_pos(), type);
-    SoundManager::current()->play("sounds/upgrade.wav", badguy->get_pos());
+    else if (streak >= 3)
+    {
+      bonus_coins = 15;
+      if (tux->get_bonus() != BONUS_NONE)
+        powerup_type = (gameRandom.rand(2) == 0) ? PowerUp::FIRE : PowerUp::ICE;
+      else
+        powerup_type = PowerUp::EGG;
+      banner = "STREAK x" + std::to_string(streak) + "!";
+      Sector::get().add<CoinExplode>(spawn_pos, false);
+    }
+    else
+    {
+      bonus_coins = 5;
+      if (tux->get_bonus() != BONUS_NONE)
+        powerup_type = (gameRandom.rand(2) == 0) ? PowerUp::FIRE : PowerUp::ICE;
+      else
+        powerup_type = PowerUp::EGG;
+      Sector::get().add<BouncyCoin>(spawn_pos, true);
+    }
+
+    if (quick_bonus)
+      bonus_coins += 10;
+
+    tux->add_coins(bonus_coins);
+    Sector::get().add<PowerUp>(spawn_pos, powerup_type);
+    SoundManager::current()->play(sound_path, spawn_pos);
+
+    if (!banner.empty())
+      Sector::get().add<FloatingText>(spawn_pos + Vector(0.0f, -24.0f), banner);
+    if (quick_bonus)
+      Sector::get().add<FloatingText>(spawn_pos + Vector(0.0f, banner.empty() ? -24.0f : -48.0f),
+                                      "QUICK +10!");
   };
+
+  // For explosive enemies (bomb/haywire), spawn rewards safely near Tux so
+  // the powerup isn't dropped right on a ticking fuse.
+  const bool is_explosive = (dynamic_cast<MrBomb*>(enemy) != nullptr ||
+                             dynamic_cast<Haywire*>(enemy) != nullptr) &&
+                            !enemy->is_frozen();
+  const Vector reward_pos = is_explosive
+    ? (player->get_pos() + Vector(0.0f, -32.0f))
+    : enemy->get_pos();
 
   if (attack == MathQuizAttack::STOMP)
   {
     if (correct)
     {
-      // Bomb exception: don't destroy the bomb on a correct answer.
-      // Start the normal fuse process instead (same as stomping it
-      // without a quiz: MrBomb::collision_squished() -> trigger()).
-      // This covers MrBomb and its subclass GoldBomb.
-      if (auto* bomb = dynamic_cast<MrBomb*>(enemy))
+      // Use the enemy's native stomp handler so bombs/haywire start their
+      // fuse, MrIceBlock turns into a kickable shell, MrTree splits into
+      // Stumpy, and regular enemies squish cleanly.
+      if (!enemy->try_squish(*player))
       {
-        if (!bomb->is_frozen() && !bomb->is_ticking())
-        {
-          bomb->trigger(player);
-        }
-        else if (bomb->is_ticking())
-        {
-          player->bounce(*enemy);
-        }
-        else
-        {
-          player->bounce(*enemy);
-          enemy->kill_fall();
-          spawn_reward_powerup(enemy, player);
-        }
-      }
-      else if (auto* haywire = dynamic_cast<Haywire*>(enemy))
-      {
-        // Haywire exception: same as bombs — don't explode instantly on a
-        // correct answer. Start the normal fuse process instead (same as
-        // stomping it without a quiz: Haywire::collision_squished()).
-        // Haywire::kill_fall() explodes, so it must not be called here
-        // unless frozen (frozen kill_fall is safe, no explosion).
-        if (!haywire->is_frozen() && !haywire->is_exploding())
-        {
-          haywire->trigger(player);
-        }
-        else if (haywire->is_exploding())
-        {
-          player->bounce(*enemy);
-        }
-        else
-        {
-          player->bounce(*enemy);
-          enemy->kill_fall();
-          spawn_reward_powerup(enemy, player);
-        }
-      }
-      else
-      {
-        // Attack succeeds: bounce Tux and kill the enemy. kill_fall() is
-        // public (kill_squished() is protected), so use it as the generic
-        // kill. This rewards a correct answer even for enemies that are
-        // normally not squishable.
         player->bounce(*enemy);
-        enemy->kill_fall();
-        spawn_reward_powerup(enemy, player);
       }
+      grant_reward(reward_pos, player);
     }
     else
     {
@@ -1223,8 +1290,8 @@ GameSession::resolve_math_quiz(bool correct)
   {
     if (correct)
     {
-      // Bomb exception: don't destroy the bomb on a correct answer.
-      // Start the normal fuse process instead of exploding immediately.
+      // Bomb/Haywire exception: don't explode instantly on a correct answer.
+      // Start the normal fuse process instead.
       if (auto* bomb = dynamic_cast<MrBomb*>(enemy))
       {
         if (!bomb->is_frozen() && !bomb->is_ticking())
@@ -1234,14 +1301,10 @@ GameSession::resolve_math_quiz(bool correct)
         else if (bomb->is_frozen())
         {
           enemy->kill_fall();
-          spawn_reward_powerup(enemy, player);
         }
-        // Already-ticking bomb: leave it ticking (bullet was consumed).
       }
       else if (auto* haywire = dynamic_cast<Haywire*>(enemy))
       {
-        // Haywire exception: don't explode instantly on a correct answer.
-        // Start the normal fuse process instead of exploding immediately.
         if (!haywire->is_frozen() && !haywire->is_exploding())
         {
           haywire->trigger(nullptr);
@@ -1249,15 +1312,13 @@ GameSession::resolve_math_quiz(bool correct)
         else if (haywire->is_frozen())
         {
           enemy->kill_fall();
-          spawn_reward_powerup(enemy, player);
         }
-        // Already-ticking haywire: leave it ticking (bullet was consumed).
       }
       else
       {
         enemy->kill_fall();
-        spawn_reward_powerup(enemy, player);
       }
+      grant_reward(reward_pos, player);
     }
     else
     {
@@ -1278,6 +1339,43 @@ GameSession::drawstatus(DrawingContext& context)
   }
 
   m_level->m_stats.draw_ingame_stats(context, m_game_pause);
+  draw_math_hud(context);
+}
+
+void
+GameSession::draw_math_hud(DrawingContext& context) const
+{
+  if (m_math_attempted <= 0 || g_debug.hide_player_hud)
+    return;
+
+  if (m_end_sequence && m_end_sequence->is_running())
+  {
+    // End-of-level Math Report Card shown beneath the level summary panel.
+    std::ostringstream ss;
+    ss << "Math: " << m_math_solved << "/" << m_math_attempted
+       << " correct   Best Streak: " << m_math_best_streak;
+    const Color color = (m_math_solved == m_math_attempted)
+      ? Color(1.0f, 0.9f, 0.25f)
+      : Color(1.0f, 1.0f, 1.0f);
+    const float y = context.get_height() / 2.0f + 92.0f;
+    context.color().draw_text(Resources::normal_font, ss.str(),
+                              Vector(context.get_width() / 2.0f, y),
+                              ALIGN_CENTER, LAYER_GUI + 51, color);
+    return;
+  }
+
+  // Compact in-game HUD showing solved count & active streak.
+  std::ostringstream ss;
+  ss << "Math: " << m_math_solved << "/" << m_math_attempted;
+  if (m_math_streak > 0)
+    ss << "  |  Streak: " << m_math_streak;
+  const Color color = (m_math_streak >= 3)
+    ? Color(1.0f, 0.9f, 0.25f)
+    : Color(1.0f, 1.0f, 1.0f);
+  const float y = (g_config && g_config->show_game_timer) ? 46.0f : 18.0f;
+  context.color().draw_text(Resources::small_font, ss.str(),
+                            Vector(context.get_width() / 2.0f, y),
+                            ALIGN_CENTER, LAYER_HUD, color);
 }
 
 void

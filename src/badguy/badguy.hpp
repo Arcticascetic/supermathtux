@@ -168,6 +168,10 @@ public:
   bool has_math_quiz_triggered() const { return m_math_quiz_triggered; }
   void set_math_quiz_triggered(bool triggered) { m_math_quiz_triggered = triggered; }
 
+  /** SuperMathTux: invoke this badguy's normal stomp/squish handler when a
+      stomp math quiz is answered correctly. */
+  bool try_squish(Player& player);
+
   bool is_in_water() const;
 
   /** Get melting particle sprite filename */

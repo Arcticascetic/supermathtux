@@ -37,6 +37,7 @@
 #include "supertux/sequence.hpp"
 #include "supertux/timer.hpp"
 #include "supertux/level.hpp"
+#include "util/uid.hpp"
 #include "video/surface_ptr.hpp"
 
 class BadGuy;
@@ -150,7 +151,7 @@ public:
   bool try_trigger_math_quiz(BadGuy* enemy, Player* player, MathQuizAttack attack);
   bool is_math_quiz_active() const { return m_math_quiz_active; }
   /** Resolve the pending quiz: correct = attack succeeds, wrong = attack fails. */
-  void resolve_math_quiz(bool correct);
+  void resolve_math_quiz(bool correct, float elapsed_sec);
 
   // TODO: Use pointer instead of reference. m_savegame can be NULL when the
   //   editor is active; this results in many cases where people check
@@ -166,6 +167,7 @@ private:
   void check_end_conditions();
 
   void drawstatus(DrawingContext& context);
+  void draw_math_hud(DrawingContext& context) const;
   void draw_pause(DrawingContext& context);
   void draw_timer(DrawingContext& context) const;
 
@@ -225,11 +227,17 @@ private:
 
   bool m_active; /** Game active? **/
 
-  /** SuperMathTux pending math quiz state. */
+  /** SuperMathTux pending math quiz state (UID-safe across sector/object lifetime). */
   bool m_math_quiz_active = false;
-  BadGuy* m_quiz_enemy = nullptr;
-  Player* m_quiz_player = nullptr;
+  UID m_quiz_enemy_uid;
+  UID m_quiz_player_uid;
   MathQuizAttack m_quiz_attack = MathQuizAttack::STOMP;
+
+  /** SuperMathTux level math stats & streak state. */
+  int m_math_solved = 0;
+  int m_math_attempted = 0;
+  int m_math_streak = 0;
+  int m_math_best_streak = 0;
 
   bool m_end_seq_started;
   bool m_pause_target_timer;

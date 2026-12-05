@@ -2,6 +2,7 @@
 #include "supertux/math_question.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <sstream>
 #include <string>
 
@@ -19,17 +20,36 @@ static std::vector<int> make_distractors(int correct, int spread, int count, boo
 {
   std::vector<int> out;
   out.reserve(count);
-  // Deterministic offsets, shuffled, to avoid duplicates.
+  // Build plausible, grade/magnitude-scaled offsets without duplicates.
   std::vector<int> offsets;
-  for (int d = 1; d <= spread + 2 && (int)offsets.size() < 12; ++d)
+  auto add_sym = [&offsets](int d) {
+    if (d <= 0)
+      return;
+    if (std::find(offsets.begin(), offsets.end(), d) == offsets.end())
+    {
+      offsets.push_back(d);
+      offsets.push_back(-d);
+    }
+  };
+
+  for (int d = 1; d <= spread; ++d)
+    add_sym(d);
+
+  if (std::abs(correct) >= 20 || spread >= 10)
   {
-    offsets.push_back(d);
-    offsets.push_back(-d);
+    add_sym(10);
+    add_sym(20);
   }
-  offsets.push_back(10);
-  offsets.push_back(-10);
-  offsets.push_back(2);
-  offsets.push_back(-2);
+  if (std::abs(correct) >= 100)
+  {
+    add_sym(30);
+    add_sym(50);
+    add_sym(100);
+  }
+  if (std::abs(correct) >= 400)
+  {
+    add_sym(200);
+  }
 
   // Shuffle offsets using gameRandom.
   for (size_t i = offsets.size(); i > 1; --i)
@@ -78,6 +98,7 @@ struct PersonInfo
 };
 
 static const PersonInfo NAMES[] = {
+  {"Tux", false}, {"Penny", true}, {"Yeti", false}, {"Snowball", false},
   {"Betty", true}, {"Alice", true}, {"Lucy", true},
   {"Emma", true}, {"Maria", true}, {"Sophie", true},
   {"Marcus", false}, {"Bobby", false}, {"Pete", false},
@@ -86,6 +107,7 @@ static const PersonInfo NAMES[] = {
 
 // Regular plurals only (plural = singular + "s").
 static const char* ITEMS[] = {
+  "coin", "snowball", "star", "ice flower", "fire flower", "crystal", "gem",
   "apple", "marble", "pencil", "pen", "book", "ball", "sticker", "crayon",
 };
 
@@ -167,7 +189,7 @@ static std::string build_mult_gifts(const PersonInfo& p1,
 {
   std::ostringstream ss;
   ss << p1.name << " gets " << count_noun(item, n1)
-     << " from " << n2 << " friends. "
+     << " from each of " << n2 << " friends. "
      << "How many " << plural_item(item) << " does " << subj_low(p1.female) << " have?";
   return ss.str();
 }
@@ -178,9 +200,9 @@ static std::string build_divide_share(const PersonInfo& p1,
 {
   std::ostringstream ss;
   ss << p1.name << " has " << count_noun(item, n1)
-     << ", " << subj_low(p1.female)
-     << " wants to divide and give an equal number to " << n2 << " friends. "
-     << "How much does each friend get?";
+     << ". " << subj_cap(p1.female)
+     << " wants to share them equally among " << n2 << " friends. "
+     << "How many " << plural_item(item) << " does each friend get?";
   return ss.str();
 }
 
@@ -265,10 +287,11 @@ static MathQuestion build_choices(int result, const std::string& text, int grade
   q.question_text = text;
   q.correct_value = result;
 
-  // Grades 1-4 must not show negative answers (correct results are already
-  // kept non-negative via operand swapping above).
-  const bool allow_negative = (grade_level > 4);
-  auto distract = make_distractors(result, (grade_level <= 1) ? 3 : 10, 3, allow_negative);
+  // Keep distractors non-negative whenever the correct answer is non-negative
+  // (Grades 1-4 are always non-negative by construction).
+  const bool allow_negative = (grade_level > 4 && result < 0);
+  const int spread = (grade_level <= 1) ? 4 : ((grade_level <= 3) ? 8 : 12);
+  auto distract = make_distractors(result, spread, 3, allow_negative);
   std::vector<int> all_values;
   all_values.push_back(result);
   all_values.insert(all_values.end(), distract.begin(), distract.end());

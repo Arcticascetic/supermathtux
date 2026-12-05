@@ -66,6 +66,7 @@ public:
 
   virtual Color get_color() const;
   virtual void set_text_color(const Color& color);
+  inline bool has_text_color() const { return m_text_color.has_value(); }
 
   /** Returns true when the MenuManager shouldn't do anything else. */
   virtual bool no_other_action() const {

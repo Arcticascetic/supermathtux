@@ -118,13 +118,13 @@ int main()
           assert(nums[0] >= nums[1]);
           assert(q.correct_value == nums[0] - nums[1]);
         }
-        else if (t.find("gets ") != std::string::npos)
+        else if (t.find("from each of ") != std::string::npos)
         {
           ++word_mult;
           assert(grade >= 3);
           assert(q.correct_value == nums[0] * nums[1]);
         }
-        else if (t.find("divide and give") != std::string::npos)
+        else if (t.find("share them equally among ") != std::string::npos)
         {
           ++word_div;
           assert(grade >= 4);

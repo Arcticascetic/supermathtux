@@ -27,5 +27,7 @@ ItemInactive::ItemInactive(const std::string& text_, bool default_color) :
 
 Color
 ItemInactive::get_color() const {
+  if (has_text_color())
+    return MenuItem::get_color();
   return m_default_color ? ColorScheme::Menu::default_color : ColorScheme::Menu::inactive_color;
 }
