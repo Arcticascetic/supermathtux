@@ -184,23 +184,38 @@ static std::string build_divide_share(const PersonInfo& p1,
   return ss.str();
 }
 
-// Try to render (op, a, b) as a word problem reusing the already-picked
+// Render (op, a, b) as a word problem reusing the already-picked
 // grade-appropriate numbers, so numeric ranges and exact-division guarantees
-// come for free. Returns false when the numbers don't make a sensible story
-// (e.g. giving 0 items), in which case the caller falls back to symbolic.
-static bool try_build_word_problem(char op, int a, int b, std::string& out)
+// come for free. If an addition/subtraction operand is 0, bump it randomly
+// within [1, max_add] (preserving a >= b for subtraction) and recompute
+// result so word problems are never silently dropped back to symbolic.
+static bool try_build_word_problem(char op, int& a, int& b, int& result,
+                                   int max_add, std::string& out)
 {
   if (op == '+')
   {
     // Need "had n1" and "another n2" to both be at least 1 to read sensibly.
-    if (a < 1 || b < 1)
-      return false;
+    if (a < 1)
+      a = pick_int(1, max_add);
+    if (b < 1)
+      b = pick_int(1, max_add);
+    result = a + b;
     const PersonInfo& p1 = pick_person();
     out = build_receive_gift(p1, pick_item(), a, b);
     return true;
   }
   if (op == '-')
   {
+    // Keep both operands >= 1 within the grade limit and preserve a >= b
+    // so subtraction stays non-negative and stories read sensibly.
+    if (a < 1)
+      a = pick_int(1, max_add);
+    if (b < 1)
+      b = pick_int(1, max_add);
+    if (b > a)
+      std::swap(a, b);
+    result = a - b;
+
     // Two subtraction flavors; try in random order for variety.
     const bool give_first = (pick_int(0, 1) == 0);
     for (int attempt = 0; attempt < 2; ++attempt)
@@ -208,18 +223,16 @@ static bool try_build_word_problem(char op, int a, int b, std::string& out)
       const bool give_away = (attempt == 0) ? give_first : !give_first;
       if (give_away)
       {
-        // "gave n2 to P2": n2 must be >= 1 (a >= b already guaranteed).
-        if (a >= 1 && b >= 1)
-        {
-          const PersonInfo *p1 = nullptr, *p2 = nullptr;
-          pick_two_distinct(p1, p2);
-          out = build_give_away(*p1, *p2, pick_item(), a, b);
-          return true;
-        }
+        // "gave n2 to P2": a >= b >= 1 guaranteed above.
+        const PersonInfo *p1 = nullptr, *p2 = nullptr;
+        pick_two_distinct(p1, p2);
+        out = build_give_away(*p1, *p2, pick_item(), a, b);
+        return true;
       }
       else
       {
-        // "gave some ... now only has n2": need a > b so P2 got >= 1.
+        // "gave some ... now only has n2": need a > b so P2 got >= 1
+        // (and b >= 1 is guaranteed above).
         if (a > b)
         {
           const PersonInfo *p1 = nullptr, *p2 = nullptr;
@@ -309,6 +322,15 @@ static int grade_max_number(int grade_level)
   return 200;
 }
 
+static int grade_max_add(int grade_level)
+{
+  if (grade_level <= 1)
+    return 10;
+  if (grade_level <= 4)
+    return 100;
+  return 1000;
+}
+
 MathQuestion
 MathQuestion::generate(int grade_level)
 {
@@ -317,12 +339,12 @@ MathQuestion::generate(int grade_level)
   if (grade_level > 6)
     grade_level = 6;
 
-  // Puzzle type roll: 0-4 standard arithmetic (50%, half of those as
-  // word problems), 5-6 missing-number (20%), 7 sequence (10%),
-  // 8 bigger/smaller (10%), 9 even/odd (10%).
-  const int puzzle = pick_int(0, 9);
+  // Puzzle type roll: 0-15 standard arithmetic (80%, half of those as
+  // word problems), 16 missing-number (5%), 17 sequence (5%),
+  // 18 bigger/smaller (5%), 19 even/odd (5%).
+  const int puzzle = pick_int(0, 19);
 
-  if (puzzle == 7)
+  if (puzzle == 17)
   {
     // --- Number sequence: "2, 4, 6, ?" ------------------------------
     // Steps scale with grade; descending sequences (grades 2+) stay
@@ -367,7 +389,7 @@ MathQuestion::generate(int grade_level)
     return build_choices(answer, qs.str(), grade_level);
   }
 
-  if (puzzle == 8)
+  if (puzzle == 18)
   {
     // --- Bigger / smaller than X ------------------------------------
     const int top = grade_max_number(grade_level);
@@ -438,7 +460,7 @@ MathQuestion::generate(int grade_level)
     return build_choices_from_values(answer, qs.str(), values);
   }
 
-  if (puzzle == 9)
+  if (puzzle == 19)
   {
     // --- Even / odd choice ------------------------------------------
     const int top = grade_max_number(grade_level);
@@ -476,6 +498,7 @@ MathQuestion::generate(int grade_level)
     return build_choices_from_values(answer, qs.str(), values);
   }
 
+  const int max_add = grade_max_add(grade_level);
   int a = 0, b = 0, result = 0;
   char op = '+';
 
@@ -483,8 +506,8 @@ MathQuestion::generate(int grade_level)
   {
     // Grade 1: + and - with small numbers 0..10, non-negative results.
     op = (pick_int(0, 1) == 0) ? '+' : '-';
-    a = pick_int(0, 10);
-    b = pick_int(0, 10);
+    a = pick_int(0, max_add);
+    b = pick_int(0, max_add);
     if (op == '-' && b > a)
       std::swap(a, b);
     result = (op == '+') ? (a + b) : (a - b);
@@ -493,8 +516,8 @@ MathQuestion::generate(int grade_level)
   {
     // Grade 2: + and - with larger numbers 0..100.
     op = (pick_int(0, 1) == 0) ? '+' : '-';
-    a = pick_int(0, 100);
-    b = pick_int(0, 100);
+    a = pick_int(0, max_add);
+    b = pick_int(0, max_add);
     if (op == '-' && b > a)
       std::swap(a, b);
     result = (op == '+') ? (a + b) : (a - b);
@@ -506,15 +529,15 @@ MathQuestion::generate(int grade_level)
     if (kind == 0)
     {
       op = '+';
-      a = pick_int(0, 100);
-      b = pick_int(0, 100);
+      a = pick_int(0, max_add);
+      b = pick_int(0, max_add);
       result = a + b;
     }
     else if (kind == 1)
     {
       op = '-';
-      a = pick_int(0, 100);
-      b = pick_int(0, 100);
+      a = pick_int(0, max_add);
+      b = pick_int(0, max_add);
       if (b > a)
         std::swap(a, b);
       result = a - b;
@@ -530,7 +553,6 @@ MathQuestion::generate(int grade_level)
   else
   {
     // Grade 4+: +, -, x, division. Ranges grow with grade.
-    int max_add = (grade_level == 4) ? 100 : 1000;
     int max_mul = (grade_level == 4) ? 12 : ((grade_level == 5) ? 15 : 20);
     int kind = pick_int(0, 3);
     if (kind == 0)
@@ -567,7 +589,7 @@ MathQuestion::generate(int grade_level)
     }
   }
 
-  if (puzzle == 5 || puzzle == 6)
+  if (puzzle == 16)
   {
     // --- Missing-number: "? + b = c" / "a - ? = c" / ... -------------
     // Reuses the grade-appropriate (a, b, result) picked above, so the
@@ -636,7 +658,7 @@ MathQuestion::generate(int grade_level)
   // ranges (and hence grade difficulty) are inherited from above, so
   // multiplication/division stories only appear where x// are allowed.
   const bool want_word = (pick_int(0, 1) == 0);
-  if (want_word && try_build_word_problem(op, a, b, word_text))
+  if (want_word && try_build_word_problem(op, a, b, result, max_add, word_text))
     qs << word_text;
   else
     qs << "What is " << a << " " << op << " " << b << " ?";
